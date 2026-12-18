@@ -1,5 +1,5 @@
 class Bildschirmuniversum < Formula
-  desc "A utility to easily manage display arrangements in BüroUniversum."
+  desc "Utility to easily manage display arrangements in BüroUniversum"
   homepage "https://github.com/id-unibe-ch/bildschirmUniversum"
   version "0.3.0"
   license "MIT"
@@ -14,6 +14,6 @@ class Bildschirmuniversum < Formula
   end
 
   test do
-    system "#{bin}/bildschirmuniversum --version"
+    system bin/"bildschirmuniversum", "--version"
   end
 end
