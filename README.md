@@ -42,6 +42,7 @@ With the following commands, you can install the latest generally available (GA)
 ```sh
 # Formulae
 brew install id-unibe-ch/tap/bildschirmuniversum
+brew install id-unibe-ch/tap/spc
 ```
 
 ## Contributing
