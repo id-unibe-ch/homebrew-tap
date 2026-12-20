@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+    paths:
+      - "Formula/**"
+      - "tools/**"
+      - ".github/workflows/**"
+  # Started by bump.yml: PRs opened with GITHUB_TOKEN don't trigger pull_request.
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Apple Silicon: some formulae (spc) only ship arm64 macOS binaries.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: Homebrew/actions/setup-homebrew@main
+
+      - name: Point the tap at this checkout
+        run: |
+          tap_dir="$(brew --repository)/Library/Taps/id-unibe-ch/homebrew-tap"
+          if [ "$(cd "$tap_dir" 2>/dev/null && pwd -P)" != "$(pwd -P)" ]; then
+            rm -rf "$tap_dir"
+            mkdir -p "$(dirname "$tap_dir")"
+            ln -s "$PWD" "$tap_dir"
+          fi
+
+      - name: Select formulae to check
+        id: select
+        env:
+          BASE: ${{ github.base_ref || 'main' }}
+        run: |
+          changed="$(git diff --name-only "origin/$BASE...HEAD")"
+          formulae=""
+          if ! grep -qE '^(tools|\.github)/' <<<"$changed"; then
+            for f in $(grep -E '^Formula/.+\.rb$' <<<"$changed" || true); do
+              [ -f "$f" ] && formulae+="$(basename "$f" .rb) "
+            done
+          fi
+          # Infrastructure change or nothing found: check every formula.
+          echo "formulae=$formulae" >>"$GITHUB_OUTPUT"
+          echo "Checking: ${formulae:-all formulae}"
+
+      - name: Check formulae
+        run: tools/check-formula ${{ steps.select.outputs.formulae }}
