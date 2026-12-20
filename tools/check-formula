@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#
+# Run brew checks on formulae of this tap: style, audit, install and test.
+#
+# The id-unibe-ch/tap tap must point at this checkout. Locally:
+#   rm -rf "$(brew --repository)/Library/Taps/id-unibe-ch/homebrew-tap"
+#   ln -s "$PWD" "$(brew --repository)/Library/Taps/id-unibe-ch/homebrew-tap"
+#
+# Usage: tools/check-formula [--no-install] [formula ...]  (default: all)
+
+set -euo pipefail
+
+tap="id-unibe-ch/tap"
+
+usage() {
+  sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+log() { printf '%s\n' "$*" >&2; }
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
+install=1
+formulae=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-install) install=0 ;;
+    -h | --help) usage; exit 0 ;;
+    -*) log "unknown option: $1"; usage >&2; exit 2 ;;
+    *) formulae+=("$1") ;;
+  esac
+  shift
+done
+
+if [ ${#formulae[@]} -eq 0 ]; then
+  for f in "$repo_root"/Formula/*.rb; do
+    formulae+=("$(basename "$f" .rb)")
+  done
+fi
+
+tap_dir="$(brew --repository "$tap")"
+if [ ! -d "$tap_dir" ] || [ "$(cd "$tap_dir" && pwd -P)" != "$repo_root" ]; then
+  log "$tap does not point at this checkout ($repo_root)."
+  usage >&2
+  exit 2
+fi
+
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_INSTALL_CLEANUP=1
+
+check() {
+  local name="$1" ref="$tap/$1"
+  log "==> $name"
+
+  brew style "$repo_root/Formula/$name.rb" || return 1
+  brew audit --formula "$ref" || return 1
+  [ "$install" -eq 1 ] || return 0
+
+  if brew list --formula "$ref" >/dev/null 2>&1; then
+    brew reinstall --formula "$ref" || return 1
+    brew test "$ref" || return 1
+  else
+    brew install --formula "$ref" || return 1
+    local status=0
+    brew test "$ref" || status=1
+    brew uninstall --formula "$ref" || true
+    return "$status"
+  fi
+}
+
+failed=()
+for name in "${formulae[@]}"; do
+  check "$name" || failed+=("$name")
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+  log "FAILED: ${failed[*]}"
+  exit 1
+fi
+log "OK: ${formulae[*]}"

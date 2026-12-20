@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+#
+# Update formulae to the latest GitHub release of their upstream project.
+#
+# Only url, version and sha256 are changed. A formula is written only when
+#   - the new release asset exists under the expected name and
+#   - the downloaded asset matches the sha256 digest reported by GitHub.
+# Run tools/check-formula afterwards for the full brew checks.
+#
+# Usage: tools/update-formulae [--dry-run] [--updates-file FILE] [formula ...]
+#
+# Requires: gh (authenticated or GH_TOKEN), jq, curl, shasum, perl.
+
+set -euo pipefail
+
+usage() {
+  sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+log() { printf '%s\n' "$*" >&2; }
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
+dry_run=0
+updates_file=""
+formulae=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry_run=1 ;;
+    --updates-file) updates_file="${2:?--updates-file needs a path}"; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) log "unknown option: $1"; usage >&2; exit 2 ;;
+    *) formulae+=("$1") ;;
+  esac
+  shift
+done
+
+if [ ${#formulae[@]} -eq 0 ]; then
+  for f in "$repo_root"/Formula/*.rb; do
+    formulae+=("$(basename "$f" .rb)")
+  done
+fi
+
+for cmd in gh jq curl shasum perl; do
+  command -v "$cmd" >/dev/null || { log "missing required command: $cmd"; exit 2; }
+done
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+
+# Print the quoted value of a top-level stanza (url, version, sha256).
+stanza() {
+  perl -ne 'if (/^\s*\Q'"$1"'\E\s+"([^"]+)"/) { print $1; exit }' "$2"
+}
+
+# Exit status 0 if version $1 is lower than version $2.
+version_lt() {
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
+}
+
+update_formula() {
+  local name="$1"
+  local file="$repo_root/Formula/$name.rb"
+
+  [ -f "$file" ] || { log "$name: no such formula ($file)"; return 1; }
+
+  local old_url old_version old_sha
+  old_url="$(stanza url "$file")"
+  old_version="$(stanza version "$file")"
+  old_sha="$(stanza sha256 "$file")"
+  if [ -z "$old_url" ] || [ -z "$old_version" ] || [ -z "$old_sha" ]; then
+    log "$name: formula needs explicit url, version and sha256 stanzas"
+    return 1
+  fi
+
+  local re='^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/([^/]+)$'
+  if ! [[ "$old_url" =~ $re ]]; then
+    log "$name: url is not a GitHub release asset: $old_url"
+    return 1
+  fi
+  local repo="${BASH_REMATCH[1]}"
+
+  local release tag new_version
+  release="$(gh release view --repo "$repo" --json tagName,assets)" || {
+    log "$name: cannot read latest release of $repo"
+    return 1
+  }
+  tag="$(jq -r .tagName <<<"$release")"
+  new_version="${tag#v}"
+
+  if [ "$new_version" = "$old_version" ]; then
+    log "$name: up to date ($old_version)"
+    return 0
+  fi
+  if version_lt "$new_version" "$old_version"; then
+    log "$name: latest release $new_version is lower than formula version $old_version"
+    return 1
+  fi
+
+  local new_url="${old_url//"$old_version"/$new_version}"
+  [[ "$new_url" =~ $re ]]
+  local url_tag="${BASH_REMATCH[2]}" asset="${BASH_REMATCH[3]}"
+
+  if [ "$url_tag" != "$tag" ]; then
+    log "$name: new url points at tag $url_tag, latest release is $tag"
+    return 1
+  fi
+
+  local digest
+  digest="$(jq -r --arg a "$asset" '.assets[] | select(.name == $a) | .digest // ""' <<<"$release")"
+  if [ -z "$(jq -r --arg a "$asset" '.assets[] | select(.name == $a) | .name' <<<"$release")" ]; then
+    log "$name: release $tag has no asset named $asset (renamed or removed?)"
+    return 1
+  fi
+  digest="${digest#sha256:}"
+  if [ -z "$digest" ]; then
+    log "$name: GitHub reports no sha256 digest for $asset"
+    return 1
+  fi
+
+  local download="$workdir/$name-$asset"
+  if ! curl -fsSL --retry 3 -o "$download" "$new_url"; then
+    log "$name: download failed (is $repo public?): $new_url"
+    return 1
+  fi
+  local new_sha
+  new_sha="$(shasum -a 256 "$download" | cut -d' ' -f1)"
+  if [ "$new_sha" != "$digest" ]; then
+    log "$name: sha256 mismatch: downloaded $new_sha, GitHub reports $digest"
+    return 1
+  fi
+
+  if [ "$dry_run" -eq 1 ]; then
+    log "$name: would update $old_version -> $new_version"
+    return 0
+  fi
+
+  local tmp="$workdir/$name.rb"
+  OLD_URL="$old_url" NEW_URL="$new_url" \
+    OLD_VERSION="$old_version" NEW_VERSION="$new_version" \
+    OLD_SHA="$old_sha" NEW_SHA="$new_sha" \
+    perl -pe '
+      s/^(\s*url\s+")\Q$ENV{OLD_URL}\E"/$1$ENV{NEW_URL}"/;
+      s/^(\s*version\s+")\Q$ENV{OLD_VERSION}\E"/$1$ENV{NEW_VERSION}"/;
+      s/^(\s*sha256\s+")\Q$ENV{OLD_SHA}\E"/$1$ENV{NEW_SHA}"/;
+    ' "$file" >"$tmp"
+
+  if [ "$(stanza url "$tmp")" != "$new_url" ] ||
+    [ "$(stanza version "$tmp")" != "$new_version" ] ||
+    [ "$(stanza sha256 "$tmp")" != "$new_sha" ]; then
+    log "$name: rewriting the formula failed"
+    return 1
+  fi
+  cat "$tmp" >"$file"
+
+  log "$name: updated $old_version -> $new_version"
+  [ -z "$updates_file" ] || printf '%s %s\n' "$name" "$new_version" >>"$updates_file"
+}
+
+failed=0
+for name in "${formulae[@]}"; do
+  update_formula "$name" || failed=1
+done
+exit "$failed"

@@ -1,0 +1,65 @@
+name: Bump formulae
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bump
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write # start ci.yml on the bump branches
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update formulae and open PRs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          base="$(git rev-parse HEAD)"
+          updates="$RUNNER_TEMP/updates"
+          staged="$RUNNER_TEMP/formulae"
+          : >"$updates"
+          mkdir -p "$staged"
+
+          status=0
+          tools/update-formulae --updates-file "$updates" || status=$?
+
+          # Keep the updated files, then start each PR from a clean base.
+          while read -r name version; do
+            cp "Formula/$name.rb" "$staged/"
+          done <"$updates"
+          git checkout -- Formula
+
+          while read -r name version; do
+            branch="bump/$name-$version"
+            if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+              echo "$branch exists already, skipping"
+              continue
+            fi
+
+            git switch --quiet -C "$branch" "$base"
+            cp "$staged/$name.rb" "Formula/$name.rb"
+            git commit --quiet -m "feat: bump $name to $version" -- "Formula/$name.rb"
+            git push --quiet origin "$branch"
+
+            gh pr create --base main --head "$branch" \
+              --title "feat: bump $name to $version" \
+              --body "Automated update of \`$name\` to $version (release notes: $(grep -m1 -E '^\s*homepage ' "Formula/$name.rb" | cut -d'"' -f2)/releases).
+
+          URL, version and sha256 were updated; the asset's checksum matches the one GitHub reports. The CI run on this branch installs and tests the formula. Dependency changes are not detected, check the release notes before merging."
+            gh workflow run ci.yml --ref "$branch"
+          done <"$updates"
+
+          exit "$status"
