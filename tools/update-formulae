@@ -2,7 +2,7 @@
 #
 # Update formulae to the latest GitHub release of their upstream project.
 #
-# Only url, version and sha256 are changed. A formula is written only when
+# Only url, optional version and sha256 are changed. A formula is written only when
 #   - the new release asset exists under the expected name and
 #   - the downloaded asset matches the sha256 digest reported by GitHub.
 # Run tools/check-formula afterwards for the full brew checks.
@@ -48,7 +48,7 @@ done
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
-# Print the quoted value of a top-level stanza (url, version, sha256).
+# Print the quoted value of a top-level stanza (url, optional version, sha256).
 stanza() {
   perl -ne 'if (/^\s*\Q'"$1"'\E\s+"([^"]+)"/) { print $1; exit }' "$2"
 }
@@ -68,8 +68,8 @@ update_formula() {
   old_url="$(stanza url "$file")"
   old_version="$(stanza version "$file")"
   old_sha="$(stanza sha256 "$file")"
-  if [ -z "$old_url" ] || [ -z "$old_version" ] || [ -z "$old_sha" ]; then
-    log "$name: formula needs explicit url, version and sha256 stanzas"
+  if [ -z "$old_url" ] || [ -z "$old_sha" ]; then
+    log "$name: formula needs explicit url and sha256 stanzas"
     return 1
   fi
 
@@ -78,7 +78,13 @@ update_formula() {
     log "$name: url is not a GitHub release asset: $old_url"
     return 1
   fi
-  local repo="${BASH_REMATCH[1]}"
+  local repo="${BASH_REMATCH[1]}" old_tag="${BASH_REMATCH[2]}"
+  if [ -z "$old_version" ]; then
+    old_version="${old_tag#v}"
+  elif [ "$old_version" != "${old_tag#v}" ]; then
+    log "$name: version $old_version does not match URL tag $old_tag"
+    return 1
+  fi
 
   local release tag new_version
   release="$(gh release view --repo "$repo" --json tagName,assets)" || {
@@ -146,7 +152,7 @@ update_formula() {
     ' "$file" >"$tmp"
 
   if [ "$(stanza url "$tmp")" != "$new_url" ] ||
-    [ "$(stanza version "$tmp")" != "$new_version" ] ||
+    { [ -n "$(stanza version "$tmp")" ] && [ "$(stanza version "$tmp")" != "$new_version" ]; } ||
     [ "$(stanza sha256 "$tmp")" != "$new_sha" ]; then
     log "$name: rewriting the formula failed"
     return 1

@@ -1,7 +1,6 @@
 class Bildschirmuniversum < Formula
   desc "Utility to easily manage display arrangements in BüroUniversum"
   homepage "https://github.com/id-unibe-ch/bildschirmUniversum"
-  version "0.3.0"
   license "MIT"
 
   if OS.mac?
