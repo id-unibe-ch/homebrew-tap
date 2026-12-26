@@ -37,7 +37,7 @@ tools/update-formulae [formula ...]    # rewrite url, version, sha256
 tools/check-formula [formula ...]      # full brew checks
 ```
 
-- `update-formulae` replaces the old version in `url` with the new one, so asset names must keep their pattern.
+- `update-formulae` reads the old version from the release URL (or an explicit version stanza) and replaces it in `url`, so asset names must keep their pattern.
 - It only writes a formula if the asset exists, downloads without auth and matches GitHub's sha256 digest.
 - Dependency or platform changes are not detected: edit those by hand.
 - Commit as `feat: bump <name> to X.Y.Z` (same as the bump PRs).
@@ -45,7 +45,7 @@ tools/check-formula [formula ...]      # full brew checks
 ## Adding a formula
 
 - Create `Formula/<name>.rb` following the existing formula's structure.
-- Include `desc`, `homepage`, explicit `version`, `license`, `url` (GitHub release asset), `sha256`, `install` and a `test do` block.
+- Include `desc`, `homepage`, `license` (when available), `url` (GitHub release asset), `sha256`, `install` and a `test do` block. Omit `version` when Homebrew detects it from the URL.
 - Add the install command to the "What packages are available?" section in `README.md`.
 - Commit as `feat: add formula for <name>`.
 
